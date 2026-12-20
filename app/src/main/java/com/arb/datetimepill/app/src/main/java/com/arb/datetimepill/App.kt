@@ -23,64 +23,16 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** A tiny notebook of what the app has done, shown on the app's own screen. */
-object DebugLog {
-    private val lines = ArrayList<String>()
-
-    fun add(msg: String) {
-        val t = SimpleDateFormat("HH:mm:ss", Locale.ENGLISH).format(Date())
-        synchronized(lines) {
-            lines.add("$t $msg")
-            while (lines.size > 20) lines.removeAt(0)
-        }
-    }
-
-    fun text(): String = synchronized(lines) {
-        if (lines.isEmpty()) "(nothing logged yet)" else lines.joinToString("\n")
-    }
-}
-
-/** Settings pages that might be the one where you choose 3-button or gestures. */
-object NavAddresses {
-    fun all(): List<Intent> = listOf(
-        // 1
-        Intent().setClassName(
-            "com.android.settings",
-            "com.android.settings.Settings\$SystemNavigationGestureSettingsActivity"
-        ),
-        // 2
-        Intent("android.settings.SYSTEM_NAVIGATION_SETTINGS"),
-        // 3
-        Intent("android.settings.GESTURE_NAVIGATION_SETTINGS"),
-        // 4
-        Intent().setClassName("com.android.settings", "com.android.settings.SubSettings")
-            .putExtra(
-                ":settings:show_fragment",
-                "com.android.settings.gestures.SystemNavigationGestureSettings"
-            ),
-        // 5
-        Intent().setClassName(
-            "com.android.settings",
-            "com.android.settings.Settings\$GestureSettingsActivity"
-        ),
-        // 6 (the Gesture navigation page with the demo and sliders: the wrong one, kept as last resort)
-        Intent().setClassName(
-            "com.android.settings",
-            "com.android.settings.Settings\$GestureNavigationSettingsActivity"
-        )
-    )
-}
-
 /**
- * The floating pills: NAV on top, DATE | TIME underneath.
- * It ignores every screen event. It only acts when you tap a pill.
+ * The floating DATE | TIME pill.
+ * It ignores every screen event. It only acts when you tap the pill,
+ * and then only pastes text into the box your cursor is in.
  * There is no internet permission, so nothing can leave the phone.
  */
 class PillService : AccessibilityService() {
@@ -91,15 +43,27 @@ class PillService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var pill: LinearLayout? = null
-    private val inserted = mutableMapOf<String, String>() // "date"/"time" -> text we pasted
     private val hideRunnable = Runnable { hidePill() }
 
-    // How long the pills stay after a tap (milliseconds)
+    // How long the pill stays after a tap (milliseconds)
     private val stayAfterTap = 3000L
+
+    // Remembers your own clipboard so it can be put back after pasting
+    private var savedClip: ClipData? = null
+    private var clipSaved = false
+    private val restoreClip = Runnable {
+        try {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            val old = savedClip
+            if (old != null) cm.setPrimaryClip(old) else cm.clearPrimaryClip()
+        } catch (_: Exception) {
+        }
+        savedClip = null
+        clipSaved = false
+    }
 
     override fun onServiceConnected() {
         instance = this
-        DebugLog.add("Service connected")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -109,7 +73,6 @@ class PillService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onUnbind(intent: Intent?): Boolean {
-        DebugLog.add("Service unbound")
         hidePill()
         instance = null
         return super.onUnbind(intent)
@@ -118,22 +81,13 @@ class PillService : AccessibilityService() {
     fun isShowing() = pill != null
 
     fun toggle() {
-        DebugLog.add("toggle called, pills showing = " + (pill != null))
         if (pill == null) {
-            try {
-                showPill()
-                DebugLog.add("pills added to screen")
-            } catch (e: Exception) {
-                DebugLog.add("ERROR adding pills: " + e.message)
-                return
-            }
+            showPill()
             // Close the swipe-down panel so your text box is active again
             handler.postDelayed({
-                val ok = performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
-                DebugLog.add("panel closed = $ok")
+                performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
             }, 250)
         } else {
-            DebugLog.add("hiding pills")
             hidePill()
         }
     }
@@ -146,17 +100,10 @@ class PillService : AccessibilityService() {
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
-    // ---------- The pills themselves ----------
+    // ---------- The pill itself ----------
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private fun pillBackground() = GradientDrawable().apply {
-        cornerRadius = dp(30).toFloat()
-        setColor(Color.parseColor("#2B2B2B"))
-        setStroke(dp(2), Color.WHITE)
-    }
-
-    // One half of a pill. Every half is the same width so the two pills line up.
-    private fun half(label: String, onTap: (() -> Unit)?) = TextView(this).apply {
+    private fun half(label: String, onTap: () -> Unit) = TextView(this).apply {
         text = label
         setTextColor(Color.WHITE)
         textSize = 18f
@@ -164,7 +111,7 @@ class PillService : AccessibilityService() {
         gravity = Gravity.CENTER
         setPadding(dp(8), dp(14), dp(8), dp(14))
         layoutParams = LinearLayout.LayoutParams(dp(112), LinearLayout.LayoutParams.WRAP_CONTENT)
-        if (onTap != null) setOnClickListener { onTap() }
+        setOnClickListener { onTap() }
     }
 
     private fun divider() = View(this).apply {
@@ -172,64 +119,52 @@ class PillService : AccessibilityService() {
         layoutParams = LinearLayout.LayoutParams(dp(2), LinearLayout.LayoutParams.MATCH_PARENT)
     }
 
-    private fun makePill(left: TextView, right: TextView) = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        background = pillBackground()
-        addView(left)
-        addView(divider())
-        addView(right)
-    }
-
     private fun showPill() {
-        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        inserted.clear()
+        try {
+            val wm = getSystemService(WINDOW_SERVICE) as WindowManager
 
-        // Top pill: spare slot on the left (blank for now), NAV on the right
-        val navPill = makePill(
-            half(" ", null),
-            half("NAV") { openNavigation() }
-        )
+            val dateTimePill = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(30).toFloat()
+                    setColor(Color.parseColor("#2B2B2B"))
+                    setStroke(dp(2), Color.WHITE)
+                }
+                addView(half("DATE") { tap("date") })
+                addView(divider())
+                addView(half("TIME") { tap("time") })
+            }
 
-        // Bottom pill: DATE | TIME
-        val dateTimePill = makePill(
-            half("DATE") { tap("date") },
-            half("TIME") { tap("time") }
-        )
+            // An explicit size for the pill (this is what made it appear reliably)
+            val stack = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(
+                    dateTimePill,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                )
+            }
 
-        val gap = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(2), dp(6))
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                // NOT_FOCUSABLE keeps your cursor in the text box
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                y = dp(340) // height above the bottom of the screen; change to move the pill
+            }
+
+            wm.addView(stack, params)
+            pill = stack
+        } catch (_: Exception) {
+            toast("Couldn't show the pill")
         }
-
-        // Each pill gets an explicit size (this was the fix that made the pills appear)
-        val pillParams = {
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        val stack = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(navPill, pillParams())
-            addView(gap)
-            addView(dateTimePill, pillParams())
-        }
-
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            // NOT_FOCUSABLE keeps your cursor in the text box
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = dp(340) // height above the bottom of the screen; change to move the pills
-        }
-
-        wm.addView(stack, params)
-        pill = stack
     }
 
     private fun hidePill() {
@@ -241,59 +176,24 @@ class PillService : AccessibilityService() {
             }
         }
         pill = null
-        inserted.clear()
-    }
-
-    // ---------- NAV: open the page where you choose the navigation style ----------
-    private fun openNavigation() {
-        hidePill()
-
-        val candidates = NavAddresses.all()
-
-        var chosen: Intent? = null
-        var number = 0
-        for ((index, candidate) in candidates.withIndex()) {
-            if (packageManager.resolveActivity(candidate, 0) != null) {
-                chosen = candidate
-                number = index + 1
-                break
-            }
-        }
-
-        if (chosen == null) {
-            // Fallback: open Settings and say where to go
-            chosen = Intent(Settings.ACTION_SETTINGS)
-            toast("Go to System, then Gestures, then System navigation")
-        }
-
-        chosen.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        try {
-            startActivity(chosen)
-            DebugLog.add("NAV opened address $number")
-        } catch (e: Exception) {
-            DebugLog.add("NAV could not open Settings: " + e.message)
-            toast("Couldn't open Settings")
-        }
     }
 
     // ---------- Pasting ----------
     private fun tap(side: String) {
-        val node = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        val root = rootInActiveWindow
+        val input = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
 
-        if (node != null && node.isPassword) {
+        if (input != null && input.isPassword) {
             toast("Not available in password boxes")
             return
         }
 
-        // Route 1: normal text boxes (Keep, messages, notes...)
-        var done = false
-        if (node != null && node.isEditable) {
-            done = insertDirect(node, side)
-        }
+        // First choice: paste through the clipboard, like you pasting it yourself
+        var done = pasteText(root, side)
 
-        // Route 2: apps like Docs and Sheets, via the clipboard
-        if (!done) {
-            done = insertByPaste(side)
+        // Backup: write straight into a normal text box
+        if (!done && input != null && input.isEditable) {
+            done = writeDirect(input, side)
         }
 
         if (!done) {
@@ -304,20 +204,37 @@ class PillService : AccessibilityService() {
         handler.postDelayed(hideRunnable, stayAfterTap)
     }
 
-    private fun insertDirect(node: AccessibilityNodeInfo, side: String): Boolean {
-        val current = if (node.isShowingHintText) "" else (node.text?.toString() ?: "")
-        val prev = inserted[side]
+    private fun pasteText(root: AccessibilityNodeInfo?, side: String): Boolean {
+        if (root == null) return false
+        val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+            ?: findFocusedNode(root, 0)
+            ?: return false
 
-        if (prev != null) {
-            // Second tap on the same side: take it back out
-            inserted.remove(side)
-            val i = current.lastIndexOf(prev)
-            if (i >= 0) {
-                writeText(node, current.removeRange(i, i + prev.length), i)
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+
+        // Remember your own clipboard once, even if you tap DATE and TIME quickly
+        if (!clipSaved) {
+            savedClip = try {
+                cm.primaryClip
+            } catch (_: Exception) {
+                null
             }
-            return true
+            clipSaved = true
         }
+        handler.removeCallbacks(restoreClip)
 
+        cm.setPrimaryClip(ClipData.newPlainText("date/time", textFor(side)))
+        val ok = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+
+        // Put your own clipboard back shortly afterwards
+        handler.postDelayed(restoreClip, 700)
+
+        return ok
+    }
+
+    private fun writeDirect(node: AccessibilityNodeInfo, side: String): Boolean {
+        val current = if (node.isShowingHintText) "" else (node.text?.toString() ?: "")
         val text = textFor(side)
         var s = node.textSelectionStart
         var e = node.textSelectionEnd
@@ -327,62 +244,27 @@ class PillService : AccessibilityService() {
         }
         val from = minOf(s, e).coerceIn(0, current.length)
         val to = maxOf(s, e).coerceIn(0, current.length)
-        val ok = writeText(node, current.substring(0, from) + text + current.substring(to), from + text.length)
-        if (ok) inserted[side] = text
-        return ok
-    }
+        val newText = current.substring(0, from) + text + current.substring(to)
 
-    // Writes the text, then checks the box really changed.
-    // Returns false if the box ignored us, so the clipboard route can take over.
-    private fun writeText(node: AccessibilityNodeInfo, text: String, cursor: Int): Boolean {
         val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText)
         }
         node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
 
         val sel = Bundle().apply {
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursor)
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursor)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, from + text.length)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, from + text.length)
         }
         node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel)
 
-        // Give the app a moment, then look again
+        // Give the app a moment, then check the box really changed
         try {
             Thread.sleep(80)
         } catch (_: InterruptedException) {
         }
         node.refresh()
         val now = if (node.isShowingHintText) "" else (node.text?.toString() ?: "")
-        return now == text
-    }
-
-    // Clipboard route: no "take it back out" here, use the app's own undo.
-    private fun insertByPaste(side: String): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            ?: root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
-            ?: findFocusedNode(root, 0)
-            ?: return false
-
-        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-        val old = try {
-            cm.primaryClip
-        } catch (_: Exception) {
-            null
-        }
-
-        cm.setPrimaryClip(ClipData.newPlainText("date/time", textFor(side)))
-        val ok = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-
-        // Put your old clipboard back shortly afterwards
-        handler.postDelayed({
-            try {
-                if (old != null) cm.setPrimaryClip(old) else cm.clearPrimaryClip()
-            } catch (_: Exception) {
-            }
-        }, 700)
-
-        return ok
+        return now == newText
     }
 
     private fun findFocusedNode(n: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
@@ -397,17 +279,15 @@ class PillService : AccessibilityService() {
     }
 }
 
-/** The tile in the swipe-down panel that shows or hides the pills. */
+/** The tile in the swipe-down panel that shows or hides the pill. */
 class PillTileService : TileService() {
 
     override fun onStartListening() {
-        DebugLog.add("tile visible")
         refresh()
     }
 
     override fun onClick() {
         val service = PillService.instance
-        DebugLog.add("tile tapped, service running = " + (service != null))
         if (service == null) {
             Toast.makeText(
                 this,
@@ -429,10 +309,8 @@ class PillTileService : TileService() {
     }
 }
 
-/** Setup screen, plus a status and test area. */
+/** A small setup screen with shortcuts to the two settings pages you need. */
 class MainActivity : Activity() {
-
-    private lateinit var status: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -449,7 +327,7 @@ class MainActivity : Activity() {
                 "\"Allow restricted settings\".\n" +
                 "2. Tap the second button, find Date Time Pill and switch it on.\n" +
                 "3. Swipe down twice, tap the pencil, and drag the Date/Time tile into your panel.\n\n" +
-                "Then, whenever you want the pills, tap the tile."
+                "Then, whenever you want the pill, tap the tile."
             textSize = 16f
         })
 
@@ -472,68 +350,6 @@ class MainActivity : Activity() {
             }
         })
 
-        column.addView(Button(this).apply {
-            text = "TEST: show or hide the pills now"
-            setOnClickListener {
-                val service = PillService.instance
-                if (service == null) {
-                    DebugLog.add("Test pressed but service is NOT running")
-                } else {
-                    service.toggle()
-                }
-                status.postDelayed({ showStatus() }, 1200)
-            }
-        })
-
-        column.addView(TextView(this).apply {
-            text = "\nWhich address opens the page where you CHOOSE between gestures and 3-button?\n" +
-                "Press each button, look at the page, then go Back to return here."
-            textSize = 14f
-        })
-
-        for (i in 1..6) {
-            column.addView(Button(this).apply {
-                text = "Try address $i"
-                setOnClickListener { tryAddress(i) }
-            })
-        }
-
-        column.addView(Button(this).apply {
-            text = "Refresh status"
-            setOnClickListener { showStatus() }
-        })
-
-        status = TextView(this).apply {
-            textSize = 13f
-            typeface = Typeface.MONOSPACE
-            setPadding(0, 32, 0, 0)
-        }
-        column.addView(status)
-
-        setContentView(ScrollView(this).apply { addView(column) })
-    }
-
-    override fun onResume() {
-        super.onResume()
-        showStatus()
-    }
-
-    private fun tryAddress(n: Int) {
-        val intent = NavAddresses.all()[n - 1]
-        val found = packageManager.resolveActivity(intent, 0) != null
-        DebugLog.add("address $n found = $found")
-        try {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
-            DebugLog.add("address $n launched")
-        } catch (e: Exception) {
-            DebugLog.add("address $n failed: " + e.javaClass.simpleName)
-        }
-        showStatus()
-    }
-
-    private fun showStatus() {
-        status.text = "Service running: " + (PillService.instance != null) +
-            "\n\nLog:\n" + DebugLog.text()
+        setContentView(column)
     }
 }
