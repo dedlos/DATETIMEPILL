@@ -30,7 +30,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** DIAGNOSTIC: a tiny notebook of what the app has done, shown on the app's own screen. */
+/** A tiny notebook of what the app has done, shown on the app's own screen. */
 object DebugLog {
     private val lines = ArrayList<String>()
 
@@ -45,6 +45,37 @@ object DebugLog {
     fun text(): String = synchronized(lines) {
         if (lines.isEmpty()) "(nothing logged yet)" else lines.joinToString("\n")
     }
+}
+
+/** Settings pages that might be the one where you choose 3-button or gestures. */
+object NavAddresses {
+    fun all(): List<Intent> = listOf(
+        // 1
+        Intent().setClassName(
+            "com.android.settings",
+            "com.android.settings.Settings\$SystemNavigationGestureSettingsActivity"
+        ),
+        // 2
+        Intent("android.settings.SYSTEM_NAVIGATION_SETTINGS"),
+        // 3
+        Intent("android.settings.GESTURE_NAVIGATION_SETTINGS"),
+        // 4
+        Intent().setClassName("com.android.settings", "com.android.settings.SubSettings")
+            .putExtra(
+                ":settings:show_fragment",
+                "com.android.settings.gestures.SystemNavigationGestureSettings"
+            ),
+        // 5
+        Intent().setClassName(
+            "com.android.settings",
+            "com.android.settings.Settings\$GestureSettingsActivity"
+        ),
+        // 6 (the Gesture navigation page with the demo and sliders: the wrong one, kept as last resort)
+        Intent().setClassName(
+            "com.android.settings",
+            "com.android.settings.Settings\$GestureNavigationSettingsActivity"
+        )
+    )
 }
 
 /**
@@ -107,45 +138,6 @@ class PillService : AccessibilityService() {
         }
     }
 
-    // DIAGNOSTIC: a plain red box, drawn like the very first version
-    fun showSimple() {
-        try {
-            val wm = getSystemService(WINDOW_SERVICE) as WindowManager
-            val box = TextView(this).apply {
-                text = "SIMPLE TEST"
-                setTextColor(Color.WHITE)
-                textSize = 24f
-                setBackgroundColor(Color.RED)
-                setPadding(dp(24), dp(24), dp(24), dp(24))
-            }
-            val p = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-                PixelFormat.TRANSLUCENT
-            ).apply { gravity = Gravity.CENTER }
-            wm.addView(box, p)
-            DebugLog.add("simple box added")
-            handler.postDelayed({
-                DebugLog.add(
-                    "simple box size " + box.width + "x" + box.height +
-                        ", attached=" + box.isAttachedToWindow + ", shown=" + box.isShown
-                )
-            }, 500)
-            handler.postDelayed({
-                try {
-                    wm.removeView(box)
-                } catch (_: Exception) {
-                }
-                DebugLog.add("simple box removed")
-            }, 6000)
-        } catch (e: Exception) {
-            DebugLog.add("ERROR simple box: " + e.message)
-        }
-    }
-
     // ---------- Formats (change these to fine-tune) ----------
     private fun dateText() = SimpleDateFormat("ddMMMyy", Locale.ENGLISH).format(Date()) // 07Nov26
     private fun timeText() = SimpleDateFormat("HH:mm", Locale.ENGLISH).format(Date())   // 14:35
@@ -159,7 +151,7 @@ class PillService : AccessibilityService() {
 
     private fun pillBackground() = GradientDrawable().apply {
         cornerRadius = dp(30).toFloat()
-        setColor(Color.parseColor("#FF6D00")) // bright orange for the diagnostic
+        setColor(Color.parseColor("#2B2B2B"))
         setStroke(dp(2), Color.WHITE)
     }
 
@@ -208,7 +200,7 @@ class PillService : AccessibilityService() {
             layoutParams = LinearLayout.LayoutParams(dp(2), dp(6))
         }
 
-        // Layout fix: give each pill an explicit size instead of the default
+        // Each pill gets an explicit size (this was the fix that made the pills appear)
         val pillParams = {
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -232,20 +224,12 @@ class PillService : AccessibilityService() {
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.CENTER // middle of the screen for the diagnostic
-            y = 0
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(340) // height above the bottom of the screen; change to move the pills
         }
 
         wm.addView(stack, params)
         pill = stack
-
-        // DIAGNOSTIC: measure the pills half a second later
-        handler.postDelayed({
-            DebugLog.add(
-                "pills size " + stack.width + "x" + stack.height +
-                    ", attached=" + stack.isAttachedToWindow + ", shown=" + stack.isShown
-            )
-        }, 500)
     }
 
     private fun hidePill() {
@@ -264,18 +248,7 @@ class PillService : AccessibilityService() {
     private fun openNavigation() {
         hidePill()
 
-        val candidates = listOf(
-            Intent().setClassName(
-                "com.android.settings",
-                "com.android.settings.Settings\$SystemNavigationGestureSettingsActivity"
-            ),
-            Intent("android.settings.SYSTEM_NAVIGATION_SETTINGS"),
-            Intent("android.settings.GESTURE_NAVIGATION_SETTINGS"),
-            Intent().setClassName(
-                "com.android.settings",
-                "com.android.settings.Settings\$GestureNavigationSettingsActivity"
-            )
-        )
+        val candidates = NavAddresses.all()
 
         var chosen: Intent? = null
         var number = 0
@@ -297,7 +270,6 @@ class PillService : AccessibilityService() {
         try {
             startActivity(chosen)
             DebugLog.add("NAV opened address $number")
-            toast("Opened address $number")
         } catch (e: Exception) {
             DebugLog.add("NAV could not open Settings: " + e.message)
             toast("Couldn't open Settings")
@@ -457,7 +429,7 @@ class PillTileService : TileService() {
     }
 }
 
-/** Setup screen, plus a status and test area for the diagnostic. */
+/** Setup screen, plus a status and test area. */
 class MainActivity : Activity() {
 
     private lateinit var status: TextView
@@ -501,11 +473,11 @@ class MainActivity : Activity() {
         })
 
         column.addView(Button(this).apply {
-            text = "TEST 1: show or hide the pills now"
+            text = "TEST: show or hide the pills now"
             setOnClickListener {
                 val service = PillService.instance
                 if (service == null) {
-                    DebugLog.add("Test 1 pressed but service is NOT running")
+                    DebugLog.add("Test pressed but service is NOT running")
                 } else {
                     service.toggle()
                 }
@@ -513,18 +485,18 @@ class MainActivity : Activity() {
             }
         })
 
-        column.addView(Button(this).apply {
-            text = "TEST 2: plain red box (6 seconds)"
-            setOnClickListener {
-                val service = PillService.instance
-                if (service == null) {
-                    DebugLog.add("Test 2 pressed but service is NOT running")
-                } else {
-                    service.showSimple()
-                }
-                status.postDelayed({ showStatus() }, 1200)
-            }
+        column.addView(TextView(this).apply {
+            text = "\nWhich address opens the page where you CHOOSE between gestures and 3-button?\n" +
+                "Press each button, look at the page, then go Back to return here."
+            textSize = 14f
         })
+
+        for (i in 1..6) {
+            column.addView(Button(this).apply {
+                text = "Try address $i"
+                setOnClickListener { tryAddress(i) }
+            })
+        }
 
         column.addView(Button(this).apply {
             text = "Refresh status"
@@ -543,6 +515,20 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        showStatus()
+    }
+
+    private fun tryAddress(n: Int) {
+        val intent = NavAddresses.all()[n - 1]
+        val found = packageManager.resolveActivity(intent, 0) != null
+        DebugLog.add("address $n found = $found")
+        try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            DebugLog.add("address $n launched")
+        } catch (e: Exception) {
+            DebugLog.add("address $n failed: " + e.javaClass.simpleName)
+        }
         showStatus()
     }
 
