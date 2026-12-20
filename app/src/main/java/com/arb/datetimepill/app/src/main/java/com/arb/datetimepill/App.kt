@@ -107,6 +107,45 @@ class PillService : AccessibilityService() {
         }
     }
 
+    // DIAGNOSTIC: a plain red box, drawn like the very first version
+    fun showSimple() {
+        try {
+            val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+            val box = TextView(this).apply {
+                text = "SIMPLE TEST"
+                setTextColor(Color.WHITE)
+                textSize = 24f
+                setBackgroundColor(Color.RED)
+                setPadding(dp(24), dp(24), dp(24), dp(24))
+            }
+            val p = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                PixelFormat.TRANSLUCENT
+            ).apply { gravity = Gravity.CENTER }
+            wm.addView(box, p)
+            DebugLog.add("simple box added")
+            handler.postDelayed({
+                DebugLog.add(
+                    "simple box size " + box.width + "x" + box.height +
+                        ", attached=" + box.isAttachedToWindow + ", shown=" + box.isShown
+                )
+            }, 500)
+            handler.postDelayed({
+                try {
+                    wm.removeView(box)
+                } catch (_: Exception) {
+                }
+                DebugLog.add("simple box removed")
+            }, 6000)
+        } catch (e: Exception) {
+            DebugLog.add("ERROR simple box: " + e.message)
+        }
+    }
+
     // ---------- Formats (change these to fine-tune) ----------
     private fun dateText() = SimpleDateFormat("ddMMMyy", Locale.ENGLISH).format(Date()) // 07Nov26
     private fun timeText() = SimpleDateFormat("HH:mm", Locale.ENGLISH).format(Date())   // 14:35
@@ -169,11 +208,19 @@ class PillService : AccessibilityService() {
             layoutParams = LinearLayout.LayoutParams(dp(2), dp(6))
         }
 
+        // Layout fix: give each pill an explicit size instead of the default
+        val pillParams = {
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
         val stack = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(navPill)
+            addView(navPill, pillParams())
             addView(gap)
-            addView(dateTimePill)
+            addView(dateTimePill, pillParams())
         }
 
         val params = WindowManager.LayoutParams(
@@ -191,6 +238,14 @@ class PillService : AccessibilityService() {
 
         wm.addView(stack, params)
         pill = stack
+
+        // DIAGNOSTIC: measure the pills half a second later
+        handler.postDelayed({
+            DebugLog.add(
+                "pills size " + stack.width + "x" + stack.height +
+                    ", attached=" + stack.isAttachedToWindow + ", shown=" + stack.isShown
+            )
+        }, 500)
     }
 
     private fun hidePill() {
@@ -446,15 +501,28 @@ class MainActivity : Activity() {
         })
 
         column.addView(Button(this).apply {
-            text = "TEST: show or hide the pills now"
+            text = "TEST 1: show or hide the pills now"
             setOnClickListener {
                 val service = PillService.instance
                 if (service == null) {
-                    DebugLog.add("Test pressed but service is NOT running")
+                    DebugLog.add("Test 1 pressed but service is NOT running")
                 } else {
                     service.toggle()
                 }
-                status.postDelayed({ showStatus() }, 600)
+                status.postDelayed({ showStatus() }, 1200)
+            }
+        })
+
+        column.addView(Button(this).apply {
+            text = "TEST 2: plain red box (6 seconds)"
+            setOnClickListener {
+                val service = PillService.instance
+                if (service == null) {
+                    DebugLog.add("Test 2 pressed but service is NOT running")
+                } else {
+                    service.showSimple()
+                }
+                status.postDelayed({ showStatus() }, 1200)
             }
         })
 
