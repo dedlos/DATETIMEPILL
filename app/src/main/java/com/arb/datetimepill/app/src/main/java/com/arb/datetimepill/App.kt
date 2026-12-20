@@ -23,14 +23,31 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** DIAGNOSTIC: a tiny notebook of what the app has done, shown on the app's own screen. */
+object DebugLog {
+    private val lines = ArrayList<String>()
+
+    fun add(msg: String) {
+        val t = SimpleDateFormat("HH:mm:ss", Locale.ENGLISH).format(Date())
+        synchronized(lines) {
+            lines.add("$t $msg")
+            while (lines.size > 20) lines.removeAt(0)
+        }
+    }
+
+    fun text(): String = synchronized(lines) {
+        if (lines.isEmpty()) "(nothing logged yet)" else lines.joinToString("\n")
+    }
+}
+
 /**
- * DIAGNOSTIC VERSION
  * The floating pills: NAV on top, DATE | TIME underneath.
  * It ignores every screen event. It only acts when you tap a pill.
  * There is no internet permission, so nothing can leave the phone.
@@ -51,6 +68,7 @@ class PillService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
+        DebugLog.add("Service connected")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -60,6 +78,7 @@ class PillService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onUnbind(intent: Intent?): Boolean {
+        DebugLog.add("Service unbound")
         hidePill()
         instance = null
         return super.onUnbind(intent)
@@ -68,21 +87,22 @@ class PillService : AccessibilityService() {
     fun isShowing() = pill != null
 
     fun toggle() {
+        DebugLog.add("toggle called, pills showing = " + (pill != null))
         if (pill == null) {
-            toast("Showing pills")
             try {
                 showPill()
-                toast("Added to screen")
+                DebugLog.add("pills added to screen")
             } catch (e: Exception) {
-                Toast.makeText(this, "Error: " + e.message, Toast.LENGTH_LONG).show()
+                DebugLog.add("ERROR adding pills: " + e.message)
                 return
             }
             // Close the swipe-down panel so your text box is active again
             handler.postDelayed({
-                performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+                val ok = performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+                DebugLog.add("panel closed = $ok")
             }, 250)
         } else {
-            toast("Hiding pills")
+            DebugLog.add("hiding pills")
             hidePill()
         }
     }
@@ -221,8 +241,10 @@ class PillService : AccessibilityService() {
         chosen.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try {
             startActivity(chosen)
+            DebugLog.add("NAV opened address $number")
             toast("Opened address $number")
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            DebugLog.add("NAV could not open Settings: " + e.message)
             toast("Couldn't open Settings")
         }
     }
@@ -352,11 +374,13 @@ class PillService : AccessibilityService() {
 class PillTileService : TileService() {
 
     override fun onStartListening() {
+        DebugLog.add("tile visible")
         refresh()
     }
 
     override fun onClick() {
         val service = PillService.instance
+        DebugLog.add("tile tapped, service running = " + (service != null))
         if (service == null) {
             Toast.makeText(
                 this,
@@ -365,7 +389,6 @@ class PillTileService : TileService() {
             ).show()
             return
         }
-        Toast.makeText(this, "Tile tapped, service running", Toast.LENGTH_SHORT).show()
         service.toggle()
         refresh()
     }
@@ -379,8 +402,10 @@ class PillTileService : TileService() {
     }
 }
 
-/** A small setup screen with shortcuts to the two settings pages you need. */
+/** Setup screen, plus a status and test area for the diagnostic. */
 class MainActivity : Activity() {
+
+    private lateinit var status: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -420,6 +445,41 @@ class MainActivity : Activity() {
             }
         })
 
-        setContentView(column)
+        column.addView(Button(this).apply {
+            text = "TEST: show or hide the pills now"
+            setOnClickListener {
+                val service = PillService.instance
+                if (service == null) {
+                    DebugLog.add("Test pressed but service is NOT running")
+                } else {
+                    service.toggle()
+                }
+                status.postDelayed({ showStatus() }, 600)
+            }
+        })
+
+        column.addView(Button(this).apply {
+            text = "Refresh status"
+            setOnClickListener { showStatus() }
+        })
+
+        status = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setPadding(0, 32, 0, 0)
+        }
+        column.addView(status)
+
+        setContentView(ScrollView(this).apply { addView(column) })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        showStatus()
+    }
+
+    private fun showStatus() {
+        status.text = "Service running: " + (PillService.instance != null) +
+            "\n\nLog:\n" + DebugLog.text()
     }
 }
